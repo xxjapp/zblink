@@ -12,25 +12,29 @@ zblink is an independent fork of [Zed](https://github.com/zed-industries/zed).
 | Account and collaboration | Sign-in, collaboration and call buttons are hidden by default |
 | Telemetry | Usage data and crash reports are off by default |
 | Updates | No update checks; new versions are built from source |
-| Downloads | The HTML extension and Prettier are not installed automatically |
+| Extensions and formatting | The HTML extension is not installed automatically. Built-in Prettier formatting is off by default |
 | Coexistence | Separate settings, data and app identity, so both editors can run side by side |
 | Appearance | Own name, icons, welcome page and About window |
 
-Everything else works as described in the [upstream documentation](https://zed.dev/docs).
+For everyday editing features, see the [upstream documentation](https://zed.dev/docs). Parts of it, such as installation, updates and the command-line tool, do not apply to zblink.
 
 On Windows, settings are in `%APPDATA%\zblink` and data is in `%LOCALAPPDATA%\zblink`.
 
 ## Installation
 
-There are no prebuilt releases yet. Set up the build environment, then build from this repository:
+There are no prebuilt releases yet. To build from source:
 
-- [Windows](./docs/src/development/windows.md) (the main platform)
-- [Linux](./docs/src/development/linux.md) (used for development and tests)
-- [macOS](./docs/src/development/macos.md) (not tested)
+1. Install the dependencies for your platform. Use only the "Dependencies" section of these upstream guides, because their other steps clone and build Zed itself:
+   - [Windows](./docs/src/development/windows.md#dependencies) (the main platform). Skip the PostgreSQL notes, which are not needed for the editor.
+   - [Linux](./docs/src/development/linux.md#dependencies) (used for development and tests)
+   - [macOS](./docs/src/development/macos.md#dependencies) (not tested)
+2. Clone this repository and run zblink:
 
-```sh
-cargo run --release
-```
+   ```sh
+   git clone https://github.com/xxjapp/zblink.git
+   cd zblink
+   cargo run --release
+   ```
 
 ## Issues
 
