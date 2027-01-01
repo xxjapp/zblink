@@ -8,6 +8,7 @@ zblink is an independent fork of [Zed](https://github.com/zed-industries/zed).
 
 | Area | Change from upstream |
 |---|---|
+| Closing the last window | On Windows, zblink keeps running in the background, so the next window opens much faster. It does not start with Windows. Run `zblink --quit` to exit, or set `"on_last_window_closed": "quit_app"` to turn this off |
 | AI | Turned off, and cannot be turned on from the settings |
 | Account and collaboration | Sign-in, collaboration and call buttons are hidden by default |
 | Telemetry | Usage data and crash reports are off by default |
