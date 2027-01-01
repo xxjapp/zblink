@@ -10,7 +10,10 @@ use release_channel::app_identifier;
 use util::{ResultExt, paths::parse_path_with_position};
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GENERIC_WRITE, GetLastError, HANDLE},
+        Foundation::{
+            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GENERIC_WRITE, GetLastError,
+            HANDLE,
+        },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE, OPEN_EXISTING,
             PIPE_ACCESS_INBOUND, ReadFile, WriteFile,
@@ -27,7 +30,7 @@ use windows::{
     core::HSTRING,
 };
 
-use crate::{Args, OpenListener, RawOpenRequest};
+use crate::{Args, OpenListener, RawOpenRequest, zed::QUIT_URL};
 
 #[inline]
 fn is_first_instance() -> bool {
@@ -63,6 +66,21 @@ pub fn handle_single_instance(opener: OpenListener, args: &Args) -> bool {
     }
 
     is_first_instance
+}
+
+/// Asks the running instance to quit, as if the user had chosen Quit. Does not wait for it to exit.
+/// Succeeds without doing anything when no instance is running.
+pub fn quit_running_instance() -> anyhow::Result<()> {
+    match write_message_to_instance_pipe(QUIT_URL.as_bytes()) {
+        Err(error)
+            if error
+                .downcast_ref::<windows::core::Error>()
+                .is_some_and(|error| error.code() == ERROR_FILE_NOT_FOUND.to_hresult()) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 fn with_pipe(f: &dyn Fn(String)) {

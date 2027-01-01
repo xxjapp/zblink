@@ -188,7 +188,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "On Last Window Closed",
-                description: "What to do when the last window is closed.",
+                description: "What to do when the last window is closed. By default, zblink keeps running in the background on Windows and macOS so that the next window opens faster.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("on_last_window_closed"),

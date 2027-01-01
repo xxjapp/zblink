@@ -333,7 +333,8 @@ pub fn init(cx: &mut App) {
 }
 
 fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
-    #[cfg(target_os = "macos")]
+    // zblink: on Windows the process also stays alive, so that the next window opens faster.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         WorkspaceSettings::get_global(cx)
             .on_last_window_closed
@@ -346,7 +347,7 @@ fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
                 })
             })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Some(cx.on_window_closed(|cx, _window_id| {
             if cx.windows().is_empty() {
@@ -1829,7 +1830,7 @@ fn install_cli(
 }
 
 static WAITING_QUIT_CONFIRMATION: AtomicBool = AtomicBool::new(false);
-fn quit(_: &Quit, cx: &mut App) {
+pub(crate) fn quit(_: &Quit, cx: &mut App) {
     if WAITING_QUIT_CONFIRMATION.load(atomic::Ordering::Acquire) {
         return;
     }
@@ -9555,6 +9556,151 @@ mod tests {
                 project_window_with(&[("project draft", true)]),
             ]
         );
+    }
+
+    /// Closes every window the way the user does, without starting a new session.
+    async fn close_all_windows(cx: &mut TestAppContext) {
+        for window in cx.windows() {
+            let window = window.downcast::<MultiWorkspace>().unwrap();
+            VisualTestContext::from_window(window.into(), cx).deactivate_window();
+            window
+                .update(cx, |_, window, cx| {
+                    window.dispatch_action(Box::new(workspace::CloseWindow), cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt());
+        }
+        assert!(cx.windows().is_empty());
+    }
+
+    async fn open_without_windows(
+        request: OpenRequest,
+        app_state: &Arc<AppState>,
+        cx: &mut TestAppContext,
+    ) {
+        crate::open_request_without_windows(request, app_state.clone(), &mut cx.to_async()).await;
+        cx.run_until_parked();
+    }
+
+    /// Leaves a running process without windows. Its last window had the project and a draft.
+    async fn close_project_window_last(cx: &mut TestAppContext) -> Arc<AppState> {
+        let app_state = init_startup_test(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/"),
+                json!({
+                    "other": { "note.txt": "note" },
+                    "project": { "file.txt": "project file" },
+                }),
+            )
+            .await;
+        open_test_workspace_paths(vec![PathBuf::from(path!("/other"))], app_state.clone(), cx)
+            .await;
+        let project_window = open_test_workspace_paths(
+            vec![PathBuf::from(path!("/project"))],
+            app_state.clone(),
+            cx,
+        )
+        .await
+        .window;
+        add_unsaved_buffer(project_window, "project draft", cx).await;
+        close_all_windows(cx).await;
+        app_state
+    }
+
+    #[gpui::test]
+    async fn test_request_without_windows_restores_the_window_closed_last(cx: &mut TestAppContext) {
+        let app_state = close_project_window_last(cx).await;
+
+        // Closing and opening again must keep working for as long as the process runs.
+        for _ in 0..3 {
+            let (request, _cli) = cli_request(&[], cli::OpenBehavior::Default);
+            open_without_windows(request, &app_state, cx).await;
+            assert_eq!(
+                startup_windows(cx),
+                vec![project_window_with(&[("project draft", true)])]
+            );
+            close_all_windows(cx).await;
+        }
+    }
+
+    #[gpui::test]
+    async fn test_file_request_without_windows_keeps_the_unsaved_content(cx: &mut TestAppContext) {
+        let app_state = close_project_window_last(cx).await;
+        let (request, _cli) =
+            cli_request(&[path!("/project/file.txt")], cli::OpenBehavior::Default);
+        open_without_windows(request, &app_state, cx).await;
+
+        assert_eq!(
+            startup_windows(cx),
+            vec![project_window_with(&[
+                ("project draft", true),
+                ("project file", false)
+            ])]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_request_without_windows_restores_a_window_without_folders(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_startup_test(cx).await;
+        cx.update(|cx| {
+            workspace::open_new(
+                Default::default(),
+                app_state.clone(),
+                cx,
+                |workspace, window, cx| {
+                    Editor::new_file(workspace, &Default::default(), window, cx);
+                },
+            )
+        })
+        .await
+        .unwrap();
+        let window = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+        add_unsaved_buffer(window, "UNSAVED", cx).await;
+        close_all_windows(cx).await;
+
+        let (request, _cli) = cli_request(&[], cli::OpenBehavior::Default);
+        open_without_windows(request, &app_state, cx).await;
+        let windows = startup_windows(cx);
+        assert_eq!(windows.len(), 1);
+        assert!(windows[0].1.contains(&("UNSAVED".to_owned(), true)));
+    }
+
+    #[gpui::test]
+    async fn test_window_closed_last_is_restored_after_the_process_is_killed(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = close_project_window_last(cx).await;
+        restart_startup_test_session(&app_state, cx).await;
+        let (request, _cli) = cli_request(&[], cli::OpenBehavior::Default);
+        open_on_startup(request, &app_state, cx).await;
+
+        assert_eq!(
+            startup_windows(cx),
+            vec![project_window_with(&[("project draft", true)])]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_quit_url_is_parsed_as_a_quit_request(cx: &mut TestAppContext) {
+        init_test(cx);
+        let request = cx
+            .update(|cx| {
+                OpenRequest::parse(
+                    RawOpenRequest {
+                        urls: vec![QUIT_URL.to_owned()],
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            })
+            .unwrap();
+        assert!(matches!(request.kind, Some(OpenRequestKind::Quit)));
     }
 
     #[gpui::test]

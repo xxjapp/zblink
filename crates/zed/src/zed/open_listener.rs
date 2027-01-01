@@ -33,6 +33,9 @@ use workspace::PathList;
 use workspace::item::ItemHandle;
 use workspace::{AppState, MultiWorkspace, OpenOptions, OpenResult, SerializedWorkspaceLocation};
 
+/// Sent by `zblink --quit` to the running instance.
+pub const QUIT_URL: &str = "zblink-quit://";
+
 #[derive(Default, Debug)]
 pub struct OpenRequest {
     pub kind: Option<OpenRequestKind>,
@@ -54,6 +57,7 @@ pub enum OpenRequestKind {
         ),
     ),
     FocusApp,
+    Quit,
     Extension {
         extension_id: String,
     },
@@ -87,6 +91,7 @@ impl std::fmt::Debug for OpenRequestKind {
         match self {
             Self::CliConnection(_) => write!(f, "CliConnection(..)"),
             Self::FocusApp => write!(f, "FocusApp"),
+            Self::Quit => write!(f, "Quit"),
             Self::Extension { extension_id } => f
                 .debug_struct("Extension")
                 .field("extension_id", extension_id)
@@ -161,6 +166,8 @@ impl OpenRequest {
                 this.kind = Some(OpenRequestKind::DockMenuAction {
                     index: action_index.parse()?,
                 });
+            } else if url == QUIT_URL {
+                this.kind = Some(OpenRequestKind::Quit);
             } else if let Some(file) = url.strip_prefix("file://") {
                 this.parse_local_file_path(file)
             } else if let Some(file) = url.strip_prefix("zed://file") {
