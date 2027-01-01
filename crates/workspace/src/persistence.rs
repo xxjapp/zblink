@@ -2105,6 +2105,15 @@ impl WorkspaceDb {
         any_dir
     }
 
+    async fn all_paths_exist(paths: &[PathBuf], fs: &dyn Fs) -> bool {
+        for path in paths {
+            if fs.metadata(path).await.ok().flatten().is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
     // Returns the raw recent workspace history. Scratch workspaces (no paths) are filtered
     // out because they are restored separately by `last_session_workspace_locations`.
     pub async fn recent_project_workspaces_ungrouped(
@@ -2308,7 +2317,10 @@ impl WorkspaceDb {
                 continue;
             }
 
-            if paths.is_empty() || Self::all_paths_exist_with_a_directory(paths.paths(), fs).await {
+            // Unlike the recent projects, this includes workspaces that only contain single files:
+            // closing the last window saves their unsaved changes without a prompt, so they have
+            // to come back.
+            if Self::all_paths_exist(paths.paths(), fs).await {
                 workspaces.push(SessionWorkspace {
                     workspace_id,
                     location: SerializedWorkspaceLocation::Local,
@@ -4826,6 +4838,47 @@ mod tests {
                 .iter()
                 .all(|workspace| workspace.workspace_id != WorkspaceId(1)),
             "scratch-only workspace must not appear in the recent-projects UI"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_single_file_workspace_restores_from_last_session(cx: &mut gpui::TestAppContext) {
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/dir", json!({ "a.txt": "", "b.txt": "" }))
+            .await;
+        let db =
+            WorkspaceDb::open_test_db("test_single_file_workspace_restores_from_last_session")
+                .await;
+
+        let a = Path::new("/dir/a.txt");
+        let b = Path::new("/dir/b.txt");
+        let missing = Path::new("/dir/missing.txt");
+        for (id, paths) in [(1, vec![a]), (2, vec![a, b]), (3, vec![a, missing])] {
+            db.save_workspace(workspace_with(
+                id,
+                &paths,
+                pane_with_items(&[id as u64 * 100]),
+                Some("s"),
+            ))
+            .await;
+        }
+
+        let mut restored = db
+            .last_session_workspace_locations("s", None, fs.as_ref())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|workspace| workspace.workspace_id)
+            .collect::<Vec<_>>();
+        restored.sort_by_key(|id| id.0);
+        assert_eq!(restored, vec![WorkspaceId(1), WorkspaceId(2)]);
+
+        assert!(
+            db.recent_project_workspaces(fs.as_ref())
+                .await
+                .unwrap()
+                .is_empty(),
+            "single files must not appear in the recent-projects UI"
         );
     }
 

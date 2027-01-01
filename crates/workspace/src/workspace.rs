@@ -3970,17 +3970,16 @@ impl Workspace {
             // Hot-exit silently writes dirty buffers to the DB; only allow it
             // if the workspace will be reachable again, either via session
             // restore or by reopening its folder paths. Otherwise prompt, so
-            // we don't orphan the buffers.
+            // we don't orphan the buffers. Single files don't count: they are
+            // not listed in the recent projects.
             let allow_hot_exit_serialization = close_intent == CloseIntent::Quit
                 || save_last_workspace
                 || this
                     .read_with(cx, |workspace, cx| {
-                        workspace
-                            .project
-                            .read(cx)
-                            .visible_worktrees(cx)
-                            .next()
-                            .is_some()
+                        let project = workspace.project.read(cx);
+                        project.visible_worktrees(cx).any(|worktree| {
+                            !project.is_local() || !worktree.read(cx).is_single_file()
+                        })
                     })
                     .unwrap_or(false);
             let save_result = this
@@ -15126,6 +15125,44 @@ mod tests {
         assert!(task.await.unwrap());
     }
 
+    #[gpui::test]
+    async fn test_replace_window_with_a_single_file_prompts(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        cx.update(|cx| {
+            register_serializable_item::<TestItem>(cx);
+        });
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/root", json!({ "one.txt": "" })).await;
+        let project = Project::test(fs, ["/root/one.txt".as_ref()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+
+        let item = cx.new(|cx| {
+            TestItem::new(cx)
+                .with_dirty(true)
+                .with_serialize(|| Some(Task::ready(Ok(()))))
+        });
+        workspace.update_in(cx, |w, window, cx| {
+            w.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+        });
+
+        let task = workspace.update_in(cx, |w, window, cx| {
+            w.prepare_to_close(CloseIntent::ReplaceWindow, window, cx)
+        });
+        cx.executor().run_until_parked();
+
+        assert!(
+            cx.has_pending_prompt(),
+            "a workspace that only contains a file is not listed anywhere once it is detached"
+        );
+        cx.simulate_prompt_answer("Don't Save");
+        cx.executor().run_until_parked();
+
+        assert!(task.await.unwrap());
+    }
+
     // See https://github.com/zed-industries/zed/issues/55726.
     #[gpui::test]
     async fn test_replace_window_without_worktrees_prompts(cx: &mut TestAppContext) {
@@ -15176,7 +15213,7 @@ mod tests {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree("/root", json!({ "one": "" })).await;
 
-        let project = Project::test(fs, ["root".as_ref()], cx).await;
+        let project = Project::test(fs, ["/root".as_ref()], cx).await;
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
 

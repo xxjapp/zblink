@@ -9674,6 +9674,91 @@ mod tests {
         assert!(windows[0].1.contains(&("UNSAVED".to_owned(), true)));
     }
 
+    /// Opens a window that only contains a file, with unsaved changes in the file and a draft.
+    async fn open_single_file_window(
+        app_state: &Arc<AppState>,
+        cx: &mut TestAppContext,
+    ) -> WindowHandle<MultiWorkspace> {
+        let window = open_test_workspace_paths(
+            vec![PathBuf::from(path!("/other/note.txt"))],
+            app_state.clone(),
+            cx,
+        )
+        .await
+        .window;
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let editor = multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .active_item_as::<Editor>(cx)
+                    .unwrap();
+                editor.update(cx, |editor, cx| editor.set_text("edited note", window, cx));
+            })
+            .unwrap();
+        add_unsaved_buffer(window, "draft", cx).await;
+        window
+    }
+
+    #[gpui::test]
+    async fn test_request_without_windows_restores_a_window_with_a_single_file(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_startup_test(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/"), json!({ "other": { "note.txt": "note" } }))
+            .await;
+        open_single_file_window(&app_state, cx).await;
+
+        for _ in 0..3 {
+            close_all_windows(cx).await;
+            let (request, _cli) = cli_request(&[], cli::OpenBehavior::Default);
+            open_without_windows(request, &app_state, cx).await;
+            assert_eq!(
+                startup_windows(cx),
+                vec![(
+                    vec![PathBuf::from(path!("/other/note.txt"))],
+                    vec![("draft".to_owned(), true), ("edited note".to_owned(), true)],
+                )]
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_closing_a_single_file_window_beside_another_one_prompts(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_startup_test(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/"),
+                json!({ "other": { "note.txt": "note" }, "project": { "file.txt": "" } }),
+            )
+            .await;
+        open_test_workspace_paths(
+            vec![PathBuf::from(path!("/project"))],
+            app_state.clone(),
+            cx,
+        )
+        .await;
+        let window = open_single_file_window(&app_state, cx).await;
+
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(workspace::CloseWindow), cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+    }
+
     /// A second launch of the app follows `default_open_behavior`, like a launch without a running
     /// process, and the CLI follows `cli_default_open_behavior`.
     #[gpui::test]
