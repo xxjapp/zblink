@@ -758,7 +758,7 @@ pub enum OnNewWindow {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum OnLastWindowClosed {
-    /// Match platform conventions by default, so don't quit on macOS, and quit on other platforms
+    /// Match platform conventions by default: keep running on macOS and Windows, and quit on Linux
     #[default]
     PlatformDefault,
     /// Quit the application the last window is closed

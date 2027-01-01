@@ -33,8 +33,16 @@ use workspace::PathList;
 use workspace::item::ItemHandle;
 use workspace::{AppState, MultiWorkspace, OpenOptions, OpenResult, SerializedWorkspaceLocation};
 
+/// Sent by `zblink --quit` to the running instance.
+pub const QUIT_URL: &str = "zblink-quit://";
+
+/// Like `zed-cli://`, but sent by a second launch of the app itself instead of the CLI.
+pub const APP_LAUNCH_URL_PREFIX: &str = "zblink-launch://";
+
 #[derive(Default, Debug)]
 pub struct OpenRequest {
+    /// The `CliConnection` comes from a second launch of the app, not from the CLI.
+    pub is_app_launch: bool,
     pub kind: Option<OpenRequestKind>,
     pub open_paths: Vec<String>,
     pub diff_paths: Vec<[String; 2]>,
@@ -54,6 +62,7 @@ pub enum OpenRequestKind {
         ),
     ),
     FocusApp,
+    Quit,
     Extension {
         extension_id: String,
     },
@@ -87,6 +96,7 @@ impl std::fmt::Debug for OpenRequestKind {
         match self {
             Self::CliConnection(_) => write!(f, "CliConnection(..)"),
             Self::FocusApp => write!(f, "FocusApp"),
+            Self::Quit => write!(f, "Quit"),
             Self::Extension { extension_id } => f
                 .debug_struct("Extension")
                 .field("extension_id", extension_id)
@@ -157,10 +167,15 @@ impl OpenRequest {
         for url in request.urls {
             if let Some(server_name) = url.strip_prefix("zed-cli://") {
                 this.kind = Some(OpenRequestKind::CliConnection(connect_to_cli(server_name)?));
+            } else if let Some(server_name) = url.strip_prefix(APP_LAUNCH_URL_PREFIX) {
+                this.kind = Some(OpenRequestKind::CliConnection(connect_to_cli(server_name)?));
+                this.is_app_launch = true;
             } else if let Some(action_index) = url.strip_prefix("zed-dock-action://") {
                 this.kind = Some(OpenRequestKind::DockMenuAction {
                     index: action_index.parse()?,
                 });
+            } else if url == QUIT_URL {
+                this.kind = Some(OpenRequestKind::Quit);
             } else if let Some(file) = url.strip_prefix("file://") {
                 this.parse_local_file_path(file)
             } else if let Some(file) = url.strip_prefix("zed://file") {
@@ -1020,7 +1035,7 @@ async fn open_local_workspace(
     let paths_with_position =
         derive_paths_with_position(app_state.fs.as_ref(), workspace_paths).await;
 
-    let (workspace, items) = match open_paths_with_positions(
+    let opened = open_paths_with_positions(
         &paths_with_position,
         &diff_paths,
         diff_all,
@@ -1028,8 +1043,9 @@ async fn open_local_workspace(
         open_options.clone(),
         cx,
     )
-    .await
-    {
+    .await;
+    crate::mark_files_opened(&opened, cx);
+    let (workspace, items) = match opened {
         Ok(result) => result,
         Err(error) => {
             let paths = paths_with_position

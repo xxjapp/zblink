@@ -236,7 +236,9 @@
   "on_new_window": "launchpad",
   // What to do when the last window is closed.
   // May take 2 values:
-  //  1. Use the current platform's convention
+  //  1. Use the current platform's convention: keep running on macOS and Windows, quit on Linux.
+  //     On Windows, zblink stays in the background so that the next window opens faster.
+  //     Use "Quit" or `zblink --quit` to exit.
   //         "on_last_window_closed": "platform_default"
   //  2. Always quit the application
   //         "on_last_window_closed": "quit_app",

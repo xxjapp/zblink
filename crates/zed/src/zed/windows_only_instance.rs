@@ -1,4 +1,11 @@
-use std::{sync::Arc, thread::JoinHandle};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+};
 
 use anyhow::Context;
 use cli::{
@@ -10,7 +17,10 @@ use release_channel::app_identifier;
 use util::{ResultExt, paths::parse_path_with_position};
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GENERIC_WRITE, GetLastError, HANDLE},
+        Foundation::{
+            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GENERIC_WRITE, GetLastError,
+            HANDLE,
+        },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE, OPEN_EXISTING,
             PIPE_ACCESS_INBOUND, ReadFile, WriteFile,
@@ -27,15 +37,44 @@ use windows::{
     core::HSTRING,
 };
 
-use crate::{Args, OpenListener, RawOpenRequest};
+use crate::{
+    Args, OpenListener, RawOpenRequest,
+    zed::{APP_LAUNCH_URL_PREFIX, QUIT_URL},
+};
 
-#[inline]
-fn is_first_instance() -> bool {
+static LISTENING: AtomicBool = AtomicBool::new(false);
+
+/// Whether later launches and `--quit` can reach this process. Without that, a process that stays
+/// alive after its last window is closed could never be used again.
+pub fn is_listening() -> bool {
+    LISTENING.load(Ordering::Acquire)
+}
+
+/// zblink: identifies the running instance per data directory. A process that stays in the background
+/// must not receive files that belong to another directory's settings and database.
+/// Must be called after the custom data directory has been set.
+fn instance_identifier(args: &Args) -> String {
+    if args.user_data_dir.is_none() {
+        return app_identifier().to_owned();
+    }
+    let mut hasher = DefaultHasher::new();
+    paths::data_dir().hash(&mut hasher);
+    format!("{}-{:016x}", app_identifier(), hasher.finish())
+}
+
+fn pipe_name(args: &Args) -> HSTRING {
+    HSTRING::from(format!(
+        "\\\\.\\pipe\\{}-Named-Pipe",
+        instance_identifier(args)
+    ))
+}
+
+fn is_first_instance(args: &Args) -> bool {
     unsafe {
         CreateMutexW(
             None,
             false,
-            &HSTRING::from(format!("{}-Instance-Mutex", app_identifier())),
+            &HSTRING::from(format!("{}-Instance-Mutex", instance_identifier(args))),
         )
         .expect("Unable to create instance mutex.")
     };
@@ -43,20 +82,26 @@ fn is_first_instance() -> bool {
 }
 
 pub fn handle_single_instance(opener: OpenListener, args: &Args) -> bool {
-    let is_first_instance = is_first_instance();
+    let is_first_instance = is_first_instance(args);
     if is_first_instance {
         // We are the first instance, listen for messages sent from other instances
-        std::thread::Builder::new()
-            .name("EnsureSingleton".to_owned())
-            .spawn(move || {
-                with_pipe(&|url| {
-                    opener.open(RawOpenRequest {
-                        urls: vec![url],
-                        ..Default::default()
+        if let Some(pipe) = create_pipe(args)
+            .context("later launches cannot reach this instance")
+            .log_err()
+        {
+            std::thread::Builder::new()
+                .name("EnsureSingleton".to_owned())
+                .spawn(move || {
+                    receive_messages(pipe, &|url| {
+                        opener.open(RawOpenRequest {
+                            urls: vec![url],
+                            ..Default::default()
+                        })
                     })
                 })
-            })
-            .unwrap();
+                .unwrap();
+            LISTENING.store(true, Ordering::Release);
+        }
     } else if !args.foreground {
         // We are not the first instance, send args to the first instance
         send_args_to_instance(args).log_err();
@@ -65,10 +110,31 @@ pub fn handle_single_instance(opener: OpenListener, args: &Args) -> bool {
     is_first_instance
 }
 
-fn with_pipe(f: &dyn Fn(String)) {
+/// Asks the running instance that uses the same data directory to quit, as if the user had chosen
+/// Quit. Does not wait for it to exit.
+/// Succeeds without doing anything when no instance is running.
+pub fn quit_running_instance(args: &Args) -> anyhow::Result<()> {
+    match write_message_to_instance_pipe(args, QUIT_URL.as_bytes()) {
+        Err(error)
+            if error
+                .downcast_ref::<windows::core::Error>()
+                .is_some_and(|error| error.code() == ERROR_FILE_NOT_FOUND.to_hresult()) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+struct InstancePipe(HANDLE);
+
+// The handle is only used by the thread that receives the messages.
+unsafe impl Send for InstancePipe {}
+
+fn create_pipe(args: &Args) -> anyhow::Result<InstancePipe> {
     let pipe = unsafe {
         CreateNamedPipeW(
-            &HSTRING::from(format!("\\\\.\\pipe\\{}-Named-Pipe", app_identifier())),
+            &pipe_name(args),
             PIPE_ACCESS_INBOUND,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
             1,
@@ -79,14 +145,14 @@ fn with_pipe(f: &dyn Fn(String)) {
         )
     };
     if pipe.is_invalid() {
-        log::error!("Failed to create named pipe: {:?}", unsafe {
-            GetLastError()
-        });
-        return;
+        return Err(windows::core::Error::from_thread()).context("failed to create named pipe");
     }
+    Ok(InstancePipe(pipe))
+}
 
+fn receive_messages(pipe: InstancePipe, f: &dyn Fn(String)) {
     loop {
-        if let Some(message) = retrieve_message_from_pipe(pipe)
+        if let Some(message) = retrieve_message_from_pipe(pipe.0)
             .context("Failed to read from named pipe")
             .log_err()
         {
@@ -136,12 +202,12 @@ fn split_paths_and_urls(paths_or_urls: &[String]) -> (Vec<String>, Vec<String>) 
 fn send_args_to_instance(args: &Args) -> anyhow::Result<()> {
     if let Some(dock_menu_action_idx) = args.dock_action {
         let url = format!("zed-dock-action://{}", dock_menu_action_idx);
-        return write_message_to_instance_pipe(url.as_bytes());
+        return write_message_to_instance_pipe(args, url.as_bytes());
     }
 
     let (server, server_name) =
         IpcOneShotServer::<IpcHandshake>::new().context("Handshake before Zed spawn")?;
-    let url = format!("zed-cli://{server_name}");
+    let url = format!("{APP_LAUNCH_URL_PREFIX}{server_name}");
 
     let request = {
         let (paths, urls) = split_paths_and_urls(&args.paths_or_urls);
@@ -189,7 +255,7 @@ fn send_args_to_instance(args: &Args) -> anyhow::Result<()> {
         })
         .unwrap();
 
-    write_message_to_instance_pipe(url.as_bytes())?;
+    write_message_to_instance_pipe(args, url.as_bytes())?;
     sender.join().unwrap()?;
     if let Some(exit_status) = exit_status.lock().take() {
         std::process::exit(exit_status);
@@ -220,10 +286,10 @@ fn forward_cli_request(
     Ok(None)
 }
 
-fn write_message_to_instance_pipe(message: &[u8]) -> anyhow::Result<()> {
+fn write_message_to_instance_pipe(args: &Args, message: &[u8]) -> anyhow::Result<()> {
     unsafe {
         let pipe = CreateFileW(
-            &HSTRING::from(format!("\\\\.\\pipe\\{}-Named-Pipe", app_identifier())),
+            &pipe_name(args),
             GENERIC_WRITE.0,
             FILE_SHARE_MODE::default(),
             None,

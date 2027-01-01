@@ -56,6 +56,8 @@ pub fn closing_last_window_quits_app(cx: &App) -> bool {
         .is_quit_app()
 }
 
+// zblink: on Windows the process may stay alive without windows, but this stays true: the last window
+// must still be saved silently and kept in the session, because the next open request restores it.
 #[cfg(not(target_os = "macos"))]
 pub fn closing_last_window_quits_app(_cx: &App) -> bool {
     true

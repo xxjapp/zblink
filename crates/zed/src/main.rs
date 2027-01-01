@@ -290,6 +290,15 @@ fn main() {
     };
 
     #[cfg(target_os = "windows")]
+    if args.quit {
+        if let Err(error) = zed::windows_only_instance::quit_running_instance(&args) {
+            eprintln!("Error: could not ask the running instance to quit: {error:#}");
+            process::exit(1);
+        }
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
     match util::get_zed_cli_path() {
         Ok(path) => askpass::set_askpass_program(path),
         Err(err) => {
@@ -359,18 +368,8 @@ fn main() {
     #[cfg(windows)]
     check_for_conpty_dll();
 
-    perf_mark("app_build_start");
-    let app = build_application()
-        .with_assets(Assets)
-        .with_restart_arguments(restart_arguments);
-
-    let app_db = db::AppDatabase::new();
-    let system_id = app.background_executor().spawn(system_id());
-    let installation_id = app
-        .background_executor()
-        .spawn(installation_id(KeyValueStore::from_app_db(&app_db)));
-    let background_executor = app.background_executor();
-
+    // zblink: checked before the GPU, fonts and database are initialized, so that forwarding a request
+    // to the running instance is fast.
     let (open_listener, mut open_rx) = OpenListener::new();
 
     let failed_single_instance_check = if *zed_env_vars::ZED_STATELESS
@@ -398,6 +397,21 @@ fn main() {
         println!("zed is already running");
         return;
     }
+
+    perf_mark("app_build_start");
+    let app = build_application()
+        .with_assets(Assets)
+        .with_restart_arguments(restart_arguments);
+    // zblink: gpui would quit with the last window on Windows. bind_on_window_closed decides instead.
+    #[cfg(target_os = "windows")]
+    let app = app.with_quit_mode(QuitMode::Explicit);
+
+    let app_db = db::AppDatabase::new();
+    let system_id = app.background_executor().spawn(system_id());
+    let installation_id = app
+        .background_executor()
+        .spawn(installation_id(KeyValueStore::from_app_db(&app_db)));
+    let background_executor = app.background_executor();
 
     let session_id = Uuid::new_v4().to_string();
     let session = app.background_executor().spawn(Session::new(
@@ -1001,11 +1015,14 @@ fn main() {
                     _ = restore_finished.clone() => {}
                     _ = first_window_placed.clone() => {}
                 }
-                cx.update(|cx| {
-                    if let Some(request) = OpenRequest::parse(urls, cx).log_err() {
-                        handle_open_request(request, app_state.clone(), cx);
-                    }
-                });
+                let Some(request) = cx.update(|cx| OpenRequest::parse(urls, cx).log_err()) else {
+                    continue;
+                };
+                if cfg!(target_os = "windows") && !cx.update(|cx| has_workspace_window(cx)) {
+                    open_request_without_windows(request, app_state.clone(), cx).await;
+                } else {
+                    cx.update(|cx| handle_open_request(request, app_state.clone(), cx));
+                }
             }
         })
         .detach();
@@ -1013,6 +1030,146 @@ fn main() {
 }
 
 const STARTUP_RESTORE_WAIT: Duration = Duration::from_secs(5);
+
+fn has_workspace_window(cx: &App) -> bool {
+    cx.windows()
+        .iter()
+        .any(|window| window.downcast::<MultiWorkspace>().is_some())
+}
+
+/// Handles a request that reaches a process whose windows have all been closed (zblink on Windows).
+/// It is treated like a launch: the windows closed last are restored before the request is opened.
+///
+/// Returns once a window exists, so that the next request does not restore the same windows again.
+pub(crate) async fn open_request_without_windows(
+    mut request: OpenRequest,
+    app_state: Arc<AppState>,
+    cx: &mut AsyncApp,
+) {
+    let mut launch_responses = None;
+    if request.is_app_launch
+        && let Some(OpenRequestKind::CliConnection((mut requests, responses))) = request.kind.take()
+    {
+        request = match app_launch_request(&mut requests, cx).await {
+            Ok(request) => request,
+            Err(error) => {
+                log::error!("failed to handle a second launch: {error:#}");
+                responses
+                    .send(cli::CliResponse::Exit { status: 1 })
+                    .log_err();
+                return;
+            }
+        };
+        cx.update(|cx| cx.activate(true));
+        launch_responses = Some(responses);
+    }
+    let opens_window = matches!(
+        request.kind,
+        None | Some(OpenRequestKind::CliConnection(_) | OpenRequestKind::FocusApp)
+    );
+    let (window_tx, window_rx) = oneshot::channel::<()>();
+    let window_tx = Cell::new(Some(window_tx));
+    let (_window_subscription, open) = cx.update(|cx| {
+        let subscription = cx.observe_new::<MultiWorkspace>(move |_, _, _| {
+            if let Some(tx) = window_tx.take() {
+                tx.send(()).ok();
+            }
+        });
+        let restore_wait = cx.background_executor().timer(STARTUP_RESTORE_WAIT);
+        (
+            subscription,
+            open_startup_request(request, app_state, restore_wait, cx),
+        )
+    });
+    open.await;
+    if let Some(responses) = launch_responses {
+        responses
+            .send(cli::CliResponse::Exit { status: 0 })
+            .log_err();
+    }
+    if opens_window {
+        let timeout = cx.background_executor().timer(STARTUP_RESTORE_WAIT);
+        futures::select_biased! {
+            _ = window_rx.fuse() => {}
+            _ = timeout.fuse() => log::warn!("no window opened within {STARTUP_RESTORE_WAIT:?}"),
+        }
+    }
+}
+
+/// Turns a second launch of the app into the request that the same launch would make if no instance
+/// were running, so that both follow the same settings.
+async fn app_launch_request(
+    requests: &mut mpsc::UnboundedReceiver<cli::CliRequest>,
+    cx: &mut AsyncApp,
+) -> Result<OpenRequest> {
+    let timeout = cx.background_executor().timer(STARTUP_RESTORE_WAIT);
+    let request = futures::select_biased! {
+        request = requests.next().fuse() => request,
+        _ = timeout.fuse() => None,
+    };
+    let Some(cli::CliRequest::Open {
+        paths,
+        urls,
+        diff_paths,
+        diff_all,
+        wsl,
+        dev_container,
+        ..
+    }) = request
+    else {
+        anyhow::bail!("the launched process sent no open request");
+    };
+    let mut request = cx.update(|cx| {
+        OpenRequest::parse(
+            RawOpenRequest {
+                urls,
+                diff_paths,
+                diff_all,
+                dev_container,
+                wsl,
+                open_behavior: None,
+            },
+            cx,
+        )
+    })?;
+    request.open_paths.extend(paths);
+    if request.kind.is_none()
+        && request.open_paths.is_empty()
+        && request.diff_paths.is_empty()
+        && request.remote_connection.is_none()
+        && request.join_channel.is_none()
+        && request.open_channel_notes.is_empty()
+    {
+        request.kind = Some(OpenRequestKind::FocusApp);
+    }
+    Ok(request)
+}
+
+/// Records whether the requested files are shown. The measurement scripts rely on `file_shown`, so it
+/// must not be recorded when any of them failed to open.
+#[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+pub(crate) fn mark_files_opened(
+    opened: &Result<(
+        WindowHandle<MultiWorkspace>,
+        Vec<Option<Result<Box<dyn workspace::item::ItemHandle>>>>,
+    )>,
+    cx: &mut AsyncApp,
+) {
+    match opened {
+        Ok((window, results))
+            if results.iter().any(Option::is_some)
+                && results.iter().flatten().all(Result::is_ok) =>
+        {
+            #[cfg(target_os = "windows")]
+            window
+                .update(cx, |_, window, _| {
+                    zed::perf_marker::mark_after_frame(window, "file_shown");
+                })
+                .log_err();
+        }
+        _ => perf_mark("file_open_failed"),
+    }
+}
 
 pub(crate) fn open_startup_request(
     request: OpenRequest,
@@ -1507,6 +1664,7 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                 })
                 .detach_and_log_err(cx);
             }
+            OpenRequestKind::Quit => zed::quit(&zed_actions::Quit, cx),
             OpenRequestKind::Extension { extension_id } => {
                 cx.spawn(async move |cx| {
                     let workspace =
@@ -1783,23 +1941,7 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                 cx,
             )
             .await;
-            // The measurement script treats `file_shown` as "the requested files are shown", so it
-            // must not be recorded when any of them failed to open.
-            match &opened {
-                #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
-                Ok((window, results))
-                    if results.iter().any(Option::is_some)
-                        && results.iter().flatten().all(Result::is_ok) =>
-                {
-                    #[cfg(target_os = "windows")]
-                    window
-                        .update(cx, |_, window, _| {
-                            zed::perf_marker::mark_after_frame(window, "file_shown");
-                        })
-                        .log_err();
-                }
-                _ => perf_mark("file_open_failed"),
-            }
+            mark_files_opened(&opened, cx);
             let (_window, results) = opened?;
             for result in results.into_iter().flatten() {
                 if let Err(err) = result {
@@ -2096,6 +2238,27 @@ pub(crate) async fn restorable_workspace_locations(
         )
     });
 
+    // zblink: without windows, the windows closed last in this process come first. This also applies
+    // to the first session ever, which has no last session.
+    let closed_in_this_session = cx.update(|cx| {
+        (!cfg!(target_os = "macos")
+            && restore_behavior == workspace::RestoreOnStartupBehavior::LastSession
+            && !has_workspace_window(cx))
+        .then(|| session_handle.read(cx).id().to_string())
+    });
+    if let Some(session_id) = closed_in_this_session
+        && let Some(locations) = workspace::last_session_workspace_locations(
+            &db,
+            &session_id,
+            None,
+            app_state.fs.as_ref(),
+        )
+        .await
+        .filter(|locations| !locations.is_empty())
+    {
+        return Some(locations);
+    }
+
     if last_session_id.is_none()
         && matches!(
             restore_behavior,
@@ -2243,6 +2406,13 @@ struct Args {
     #[cfg(target_os = "windows")]
     #[arg(hide = true)]
     foreground: bool,
+
+    /// Ask the running instance to quit, then exit without opening a window.
+    /// zblink keeps running in the background after its last window is closed.
+    /// Each data directory has its own instance: combine with `--user-data-dir` to choose it.
+    #[cfg(target_os = "windows")]
+    #[arg(long)]
+    quit: bool,
 
     /// The dock action to perform. This is used on Windows only.
     #[arg(long)]
