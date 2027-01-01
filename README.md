@@ -1,50 +1,43 @@
-# Zed
+# zblink
 
-[![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)
+zblink is a fork of [Zed](https://github.com/zed-industries/zed) for people who want a plain, quiet code editor on Windows: no AI, no account, no telemetry. Opening files quickly is the main goal of its development.
 
-Welcome to Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+It is an independent project, not affiliated with or endorsed by Zed Industries.
 
-![Zed screenshot](./assets/readme/screenshot.png)
+## Differences from Zed
 
----
+| Area | zblink |
+|---|---|
+| AI | Turned off, and cannot be turned on from the settings |
+| Account and collaboration | Sign-in, collaboration and call buttons are hidden by default |
+| Telemetry | Usage data and crash reports are off by default |
+| Updates | Never checks Zed's update server; new versions are built from source |
+| Downloads | Does not install the HTML extension or Prettier on its own |
+| Coexistence | Uses its own settings, data and app identity, so it runs side by side with Zed |
+| Appearance | Own name, icons, welcome page and About window |
 
-### Installation
+Everything else follows Zed, and upstream changes are merged regularly. [Zed's documentation](https://zed.dev/docs) applies apart from the points above.
 
-On macOS, Linux, and Windows you can [download Zed directly](https://zed.dev/download) or install Zed via your local package manager ([macOS](https://zed.dev/docs/installation#macos)/[Linux](https://zed.dev/docs/linux#installing-via-a-package-manager)/[Windows](https://zed.dev/docs/windows#package-managers)).
+On Windows, settings are in `%APPDATA%\zblink` and data is in `%LOCALAPPDATA%\zblink`.
 
-Other platforms are not yet available:
+## Installation
 
-- Web ([tracking discussion](https://github.com/zed-industries/zed/discussions/26195))
+There are no prebuilt releases yet. Follow the upstream guide to set up the build environment, then build from this repository:
 
-### Developing Zed
+- [Windows](./docs/src/development/windows.md) (the main platform)
+- [Linux](./docs/src/development/linux.md) (used for development and tests)
+- [macOS](./docs/src/development/macos.md) (not tested)
 
-- [Building Zed for macOS](./docs/src/development/macos.md)
-- [Building Zed for Linux](./docs/src/development/linux.md)
-- [Building Zed for Windows](./docs/src/development/windows.md)
+```sh
+cargo run --release
+```
 
-### Contributing
+## Issues
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways you can contribute to Zed.
+Please report problems with zblink in [this repository](https://github.com/xxjapp/zblink/issues), not to Zed. If a problem also occurs in Zed itself, report it [upstream](https://github.com/zed-industries/zed/issues).
 
-Also... we're hiring! Check out our [jobs](https://zed.dev/jobs) page for open roles.
+## License
 
-### Licensing
+Same as Zed: primarily GPL-3.0-or-later, with Apache-2.0 components where marked. See [LICENSE-GPL](./LICENSE-GPL) and [LICENSE-APACHE](./LICENSE-APACHE).
 
-Zed source code is licensed primarily under GPL-3.0-or-later, with Apache-2.0 components where marked.
-
-License information for third party dependencies must be correctly provided for CI to pass.
-
-We use [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) to automatically comply with open source licenses. If CI is failing, check the following:
-
-- Is it showing a `no license specified` error for a crate you've created? If so, add `publish = false` under `[package]` in your crate's Cargo.toml.
-- Is the error `failed to satisfy license requirements` for a dependency? If so, first determine what license the project has and whether this system is sufficient to comply with this license's requirements. If you're unsure, ask a lawyer. Once you've verified that this system is acceptable add the license's SPDX identifier to the `accepted` array in `script/licenses/zed-licenses.toml`.
-- Is `cargo-about` unable to find the license for a dependency? If so, add a clarification field at the end of `script/licenses/zed-licenses.toml`, as specified in the [cargo-about book](https://embarkstudios.github.io/cargo-about/cli/generate/config.html#crate-configuration).
-
-## Sponsorship
-
-Zed is developed by **Zed Industries, Inc.**, a for-profit company.
-
-If you’d like to financially support the project, you can do so via GitHub Sponsors.
-Sponsorships go directly to Zed Industries and are used as general company revenue.
-There are no perks or entitlements associated with sponsorship.
+zblink is based on Zed, Copyright 2022 - 2025 Zed Industries, Inc.
