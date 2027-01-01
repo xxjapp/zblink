@@ -336,16 +336,19 @@ fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
     // zblink: on Windows the process also stays alive, so that the next window opens faster.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        WorkspaceSettings::get_global(cx)
+        let quits = WorkspaceSettings::get_global(cx)
             .on_last_window_closed
-            .is_quit_app()
-            .then(|| {
-                cx.on_window_closed(|cx, _window_id| {
-                    if cx.windows().is_empty() {
-                        cx.quit();
-                    }
-                })
+            .is_quit_app();
+        // Stateless and dev processes do not listen, so nothing could open a window in them again.
+        #[cfg(target_os = "windows")]
+        let quits = quits || !windows_only_instance::is_listening();
+        quits.then(|| {
+            cx.on_window_closed(|cx, _window_id| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
             })
+        })
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -9669,6 +9672,87 @@ mod tests {
         let windows = startup_windows(cx);
         assert_eq!(windows.len(), 1);
         assert!(windows[0].1.contains(&("UNSAVED".to_owned(), true)));
+    }
+
+    /// A second launch of the app follows `default_open_behavior`, like a launch without a running
+    /// process, and the CLI follows `cli_default_open_behavior`.
+    #[gpui::test]
+    async fn test_request_without_windows_follows_the_setting_of_its_source(
+        cx: &mut TestAppContext,
+    ) {
+        use settings::{CliDefaultOpenBehavior, DefaultOpenBehavior};
+
+        for (is_app_launch, default_behavior, cli_behavior, opens_new_window) in [
+            (
+                true,
+                DefaultOpenBehavior::ExistingWindow,
+                CliDefaultOpenBehavior::NewWindow,
+                false,
+            ),
+            (
+                true,
+                DefaultOpenBehavior::NewWindow,
+                CliDefaultOpenBehavior::ExistingWindow,
+                true,
+            ),
+            (
+                false,
+                DefaultOpenBehavior::ExistingWindow,
+                CliDefaultOpenBehavior::NewWindow,
+                true,
+            ),
+        ] {
+            let mut cx = cx.new_app();
+            let cx = &mut cx;
+            let app_state = close_project_window_last(cx).await;
+            app_state
+                .fs
+                .as_fake()
+                .insert_file(path!("/outside.txt"), b"outside".to_vec())
+                .await;
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.default_open_behavior = Some(default_behavior);
+                    settings.workspace.cli_default_open_behavior = Some(cli_behavior);
+                });
+            });
+
+            let (mut request, _cli) =
+                cli_request(&[path!("/outside.txt")], cli::OpenBehavior::Default);
+            request.is_app_launch = is_app_launch;
+            open_without_windows(request, &app_state, cx).await;
+
+            let expected = if opens_new_window {
+                vec![
+                    (
+                        vec![PathBuf::from(path!("/outside.txt"))],
+                        vec![("outside".to_owned(), false)],
+                    ),
+                    project_window_with(&[("project draft", true)]),
+                ]
+            } else {
+                vec![project_window_with(&[
+                    ("outside", false),
+                    ("project draft", true),
+                ])]
+            };
+            assert_eq!(startup_windows(cx), expected);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_bare_app_launch_without_windows_restores_the_window_closed_last(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = close_project_window_last(cx).await;
+        let (mut request, _cli) = cli_request(&[], cli::OpenBehavior::Default);
+        request.is_app_launch = true;
+        open_without_windows(request, &app_state, cx).await;
+
+        assert_eq!(
+            startup_windows(cx),
+            vec![project_window_with(&[("project draft", true)])]
+        );
     }
 
     #[gpui::test]
