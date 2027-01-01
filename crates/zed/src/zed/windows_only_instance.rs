@@ -145,7 +145,7 @@ fn create_pipe(args: &Args) -> anyhow::Result<InstancePipe> {
         )
     };
     if pipe.is_invalid() {
-        return Err(windows::core::Error::from_win32()).context("failed to create named pipe");
+        return Err(windows::core::Error::from_thread()).context("failed to create named pipe");
     }
     Ok(InstancePipe(pipe))
 }
