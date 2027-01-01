@@ -368,18 +368,8 @@ fn main() {
     #[cfg(windows)]
     check_for_conpty_dll();
 
-    perf_mark("app_build_start");
-    let app = build_application()
-        .with_assets(Assets)
-        .with_restart_arguments(restart_arguments);
-
-    let app_db = db::AppDatabase::new();
-    let system_id = app.background_executor().spawn(system_id());
-    let installation_id = app
-        .background_executor()
-        .spawn(installation_id(KeyValueStore::from_app_db(&app_db)));
-    let background_executor = app.background_executor();
-
+    // zblink: checked before the GPU, fonts and database are initialized, so that forwarding a request
+    // to the running instance is fast.
     let (open_listener, mut open_rx) = OpenListener::new();
 
     let failed_single_instance_check = if *zed_env_vars::ZED_STATELESS
@@ -407,6 +397,18 @@ fn main() {
         println!("zed is already running");
         return;
     }
+
+    perf_mark("app_build_start");
+    let app = build_application()
+        .with_assets(Assets)
+        .with_restart_arguments(restart_arguments);
+
+    let app_db = db::AppDatabase::new();
+    let system_id = app.background_executor().spawn(system_id());
+    let installation_id = app
+        .background_executor()
+        .spawn(installation_id(KeyValueStore::from_app_db(&app_db)));
+    let background_executor = app.background_executor();
 
     let session_id = Uuid::new_v4().to_string();
     let session = app.background_executor().spawn(Session::new(
