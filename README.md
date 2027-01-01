@@ -24,15 +24,21 @@ On Windows, settings are in `%APPDATA%\zblink` and data is in `%LOCALAPPDATA%\zb
 
 There are no prebuilt releases yet. To build from source:
 
-1. Install the dependencies for your platform. Use only the "Dependencies" section of these upstream guides, because their other steps clone and build Zed itself:
-   - [Windows](./docs/src/development/windows.md#dependencies) (the main platform). Skip the PostgreSQL notes, which are not needed for the editor.
-   - [Linux](./docs/src/development/linux.md#dependencies) (used for development and tests)
-   - [macOS](./docs/src/development/macos.md#dependencies) (not tested)
-2. Clone this repository and run zblink:
+1. Clone this repository:
 
    ```sh
    git clone https://github.com/xxjapp/zblink.git
    cd zblink
+   ```
+
+2. Install the dependencies for your platform. Follow only the "Dependencies" section of these upstream guides, because their other steps are for Zed itself:
+   - [Windows](./docs/src/development/windows.md#dependencies) (the main platform). Skip the PostgreSQL notes, which are not needed for the editor.
+   - [Linux](./docs/src/development/linux.md#dependencies) (used for development and tests)
+   - [macOS](./docs/src/development/macos.md#dependencies) (not tested)
+
+3. Build and run:
+
+   ```sh
    cargo run --release
    ```
 
