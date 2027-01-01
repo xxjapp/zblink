@@ -402,6 +402,9 @@ fn main() {
     let app = build_application()
         .with_assets(Assets)
         .with_restart_arguments(restart_arguments);
+    // zblink: gpui would quit with the last window on Windows. bind_on_window_closed decides instead.
+    #[cfg(target_os = "windows")]
+    let app = app.with_quit_mode(QuitMode::Explicit);
 
     let app_db = db::AppDatabase::new();
     let system_id = app.background_executor().spawn(system_id());
