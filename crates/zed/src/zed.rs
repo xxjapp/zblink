@@ -9727,9 +9727,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_closing_a_single_file_window_beside_another_one_prompts(
-        cx: &mut TestAppContext,
-    ) {
+    async fn test_closing_a_single_file_window_beside_another_one_prompts(cx: &mut TestAppContext) {
         let app_state = init_startup_test(cx).await;
         app_state
             .fs

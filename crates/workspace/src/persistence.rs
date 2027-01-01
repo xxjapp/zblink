@@ -4846,9 +4846,8 @@ mod tests {
         let fs = fs::FakeFs::new(cx.executor());
         fs.insert_tree("/dir", json!({ "a.txt": "", "b.txt": "" }))
             .await;
-        let db =
-            WorkspaceDb::open_test_db("test_single_file_workspace_restores_from_last_session")
-                .await;
+        let db = WorkspaceDb::open_test_db("test_single_file_workspace_restores_from_last_session")
+            .await;
 
         let a = Path::new("/dir/a.txt");
         let b = Path::new("/dir/b.txt");
