@@ -2,7 +2,7 @@
 
 A plain, quiet code editor for Windows: no AI, no account, no telemetry. Opening files quickly is the main goal of its development.
 
-zblink is an independent fork of [Zed](https://github.com/zed-industries/zed) and regularly merges upstream changes.
+zblink is an independent fork of [Zed](https://github.com/zed-industries/zed).
 
 ## What is different
 
@@ -39,5 +39,3 @@ Please report problems in [this repository](https://github.com/xxjapp/zblink/iss
 ## License
 
 Primarily GPL-3.0-or-later, with Apache-2.0 components where marked. See [LICENSE-GPL](./LICENSE-GPL) and [LICENSE-APACHE](./LICENSE-APACHE).
-
-Based on Zed, Copyright 2022 - 2025 Zed Industries, Inc. Not affiliated with or endorsed by Zed Industries.
