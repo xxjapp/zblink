@@ -1946,12 +1946,19 @@ impl MultiWorkspace {
                 }
             }
 
+            for workspace in &workspaces {
+                workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        workspace.remove_discarded_items(window, cx)
+                    })?
+                    .await;
+            }
+
             // Edit phase: one synchronous update. Delete the rows, then pick
             // the replacement from the rows that actually remain.
             let (removed_any, reopen_key) = this.update_in(cx, |this, window, cx| {
                 let mut removed_any = false;
                 let displayed_workspace = this.workspace().clone();
-
                 // wait for should_continue to be true before removing project groups
                 if intent == RemovalIntent::CloseProject {
                     let workspace_to_delete_keys = workspaces
@@ -2160,6 +2167,11 @@ impl MultiWorkspace {
                     })?
                     .await?;
                 if should_continue {
+                    workspace
+                        .update_in(cx, |workspace, window, cx| {
+                            workspace.remove_discarded_items(window, cx)
+                        })?
+                        .await;
                     workspace
                         .update_in(cx, |workspace, window, cx| {
                             Workspace::new_local(
