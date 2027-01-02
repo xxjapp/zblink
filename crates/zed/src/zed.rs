@@ -9808,6 +9808,84 @@ mod tests {
         assert!(startup_windows(cx).contains(&(vec![note], vec![("note".to_owned(), false)])));
     }
 
+    /// Replacing or removing a project cancels the throttled serialization, so the draft must be
+    /// gone from the database without it.
+    #[gpui::test]
+    async fn test_declining_to_save_while_switching_projects_does_not_bring_the_draft_back(
+        cx: &mut TestAppContext,
+    ) {
+        for removes_project in [false, true] {
+            let mut cx = cx.new_app();
+            let cx = &mut cx;
+            let app_state = init_startup_test(cx).await;
+            // As in the default settings. With AI, the window keeps the project it switches from.
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.project.disable_ai = Some(true.into());
+                });
+            });
+            app_state
+                .fs
+                .as_fake()
+                .insert_tree(
+                    path!("/"),
+                    json!({ "other": { "note.txt": "note" }, "project": { "file.txt": "" } }),
+                )
+                .await;
+            let note = PathBuf::from(path!("/other/note.txt"));
+            let window = open_test_workspace_paths(vec![note.clone()], app_state.clone(), cx)
+                .await
+                .window;
+            add_unsaved_buffer(window, "draft", cx).await;
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+
+            let switched = window
+                .update(cx, |multi_workspace, window, cx| {
+                    if removes_project {
+                        let workspace = multi_workspace.workspace().clone();
+                        multi_workspace
+                            .remove(
+                                [workspace],
+                                workspace::RemovalIntent::CloseProject,
+                                window,
+                                cx,
+                            )
+                            .detach_and_log_err(cx);
+                    } else {
+                        multi_workspace
+                            .open_project(
+                                vec![PathBuf::from(path!("/project"))],
+                                workspace::OpenMode::Activate,
+                                window,
+                                cx,
+                            )
+                            .detach_and_log_err(cx);
+                    }
+                })
+                .is_ok();
+            assert!(switched);
+            cx.run_until_parked();
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer("Don't Save");
+            cx.run_until_parked();
+            assert!(
+                startup_windows(cx)
+                    .iter()
+                    .all(|(roots, _)| !roots.contains(&note))
+            );
+
+            open_test_workspace_paths(vec![note.clone()], app_state.clone(), cx).await;
+            cx.run_until_parked();
+            assert!(
+                startup_windows(cx)
+                    .contains(&(vec![note.clone()], vec![("note".to_owned(), false)])),
+                "removes_project: {removes_project}, windows: {:?}",
+                startup_windows(cx)
+            );
+        }
+    }
+
     #[gpui::test]
     async fn test_closing_the_last_window_with_an_unsaved_new_file_prompts(
         cx: &mut TestAppContext,

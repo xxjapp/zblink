@@ -4031,15 +4031,24 @@ impl Workspace {
                     == RestoreOnStartupBehavior::LastSession)
     }
 
-    /// Removes the items that the user chose not to save, so that they are not stored with the
-    /// workspace. Call this only once the workspace is certain to close.
-    pub(crate) fn remove_discarded_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Removes the items that the user chose not to save, and stores the workspace without them.
+    /// Call this only once the workspace is certain to close, and await the task before detaching
+    /// it: detaching cancels the throttled serialization.
+    pub(crate) fn remove_discarded_items(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        if self.discarded_items.is_empty() {
+            return Task::ready(());
+        }
         for (pane, item_id) in std::mem::take(&mut self.discarded_items) {
             pane.update(cx, |pane, cx| {
                 pane.remove_item(item_id, false, false, window, cx);
             })
             .ok();
         }
+        self.serialize_workspace_internal(window, cx)
     }
 
     fn save_all(&mut self, action: &SaveAll, window: &mut Window, cx: &mut Context<Self>) {
@@ -12816,13 +12825,14 @@ pub(crate) async fn prepare_window_to_close(
     // Re-activate the workspace the user actually had focused so it is the
     // one serialized (and restored on next launch) as active, rather than
     // whichever happened to be last.
-    window
+    let serialize_tasks = window
         .update(cx, |multi_workspace, window, cx| {
             let is_prepared = matches!(prepared, Ok(true));
+            let mut serialize_tasks = Vec::new();
             for workspace in multi_workspace.workspaces() {
                 workspace.update(cx, |workspace, cx| {
                     if is_prepared {
-                        workspace.remove_discarded_items(window, cx);
+                        serialize_tasks.push(workspace.remove_discarded_items(window, cx));
                     } else {
                         workspace.removing = false;
                         workspace.discarded_items.clear();
@@ -12830,8 +12840,10 @@ pub(crate) async fn prepare_window_to_close(
                 });
             }
             multi_workspace.activate(originally_active, None, window, cx);
+            serialize_tasks
         })
         .log_err();
+    futures::future::join_all(serialize_tasks.unwrap_or_default()).await;
 
     prepared
 }
