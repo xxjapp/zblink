@@ -1951,6 +1951,11 @@ impl MultiWorkspace {
             let (removed_any, reopen_key) = this.update_in(cx, |this, window, cx| {
                 let mut removed_any = false;
                 let displayed_workspace = this.workspace().clone();
+                for workspace in &workspaces {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.remove_discarded_items(window, cx);
+                    });
+                }
 
                 // wait for should_continue to be true before removing project groups
                 if intent == RemovalIntent::CloseProject {
@@ -2162,6 +2167,7 @@ impl MultiWorkspace {
                 if should_continue {
                     workspace
                         .update_in(cx, |workspace, window, cx| {
+                            workspace.remove_discarded_items(window, cx);
                             Workspace::new_local(
                                 paths,
                                 workspace.app_state().clone(),

@@ -1759,6 +1759,8 @@ pub struct Workspace {
     scheduled_tasks: Vec<Task<()>>,
     last_open_dock_positions: Vec<DockPosition>,
     removing: bool,
+    /// Items whose changes the user chose not to save in the last `prepare_to_close`.
+    discarded_items: Vec<(WeakEntity<Pane>, EntityId)>,
     open_in_dev_container: bool,
     _dev_container_task: Option<Task<Result<()>>>,
     _panels_task: Option<Task<Result<()>>>,
@@ -2281,6 +2283,7 @@ impl Workspace {
             scheduled_tasks: Vec::new(),
             last_open_dock_positions: Vec::new(),
             removing: false,
+            discarded_items: Vec::new(),
             sidebar_focus_handle: None,
             multi_workspace,
             active_workspace_id: None,
@@ -3885,6 +3888,7 @@ impl Workspace {
 
         cx.spawn_in(window, async move |this, cx| {
             this.update(cx, |this, _| {
+                this.discarded_items.clear();
                 if close_intent == CloseIntent::CloseWindow {
                     this.removing = true;
                 }
@@ -3970,18 +3974,13 @@ impl Workspace {
             // Hot-exit silently writes dirty buffers to the DB; only allow it
             // if the workspace will be reachable again, either via session
             // restore or by reopening its folder paths. Otherwise prompt, so
-            // we don't orphan the buffers. Single files don't count: they are
-            // not listed in the recent projects.
-            let allow_hot_exit_serialization = close_intent == CloseIntent::Quit
-                || save_last_workspace
-                || this
-                    .read_with(cx, |workspace, cx| {
-                        let project = workspace.project.read(cx);
-                        project.visible_worktrees(cx).any(|worktree| {
-                            !project.is_local() || !worktree.read(cx).is_single_file()
-                        })
-                    })
-                    .unwrap_or(false);
+            // we don't orphan the buffers.
+            let stays_in_session = close_intent == CloseIntent::Quit || save_last_workspace;
+            let allow_hot_exit_serialization = this
+                .read_with(cx, |workspace, cx| {
+                    workspace.is_reachable_after_close(stays_in_session, cx)
+                })
+                .unwrap_or(false);
             let save_result = this
                 .update_in(cx, |this, window, cx| {
                     this.save_all_internal(
@@ -4005,6 +4004,42 @@ impl Workspace {
 
             save_result
         })
+    }
+
+    /// Whether the user can get back to this workspace, and to the unsaved changes stored with it,
+    /// once it is closed.
+    fn is_reachable_after_close(&self, stays_in_session: bool, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        if !project.is_local() {
+            return stays_in_session || project.visible_worktrees(cx).next().is_some();
+        }
+
+        let mut has_folder = false;
+        for worktree in project.visible_worktrees(cx) {
+            // Neither the session restore nor the recent projects include missing paths, such as
+            // a new file that was never saved.
+            let Some(root) = worktree.read(cx).root_entry() else {
+                return false;
+            };
+            has_folder |= root.is_dir();
+        }
+
+        // Without a folder, the workspace is not listed in the recent projects.
+        has_folder
+            || (stays_in_session
+                && WorkspaceSettings::get_global(cx).restore_on_startup
+                    == RestoreOnStartupBehavior::LastSession)
+    }
+
+    /// Removes the items that the user chose not to save, so that they are not stored with the
+    /// workspace. Call this only once the workspace is certain to close.
+    pub(crate) fn remove_discarded_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (pane, item_id) in std::mem::take(&mut self.discarded_items) {
+            pane.update(cx, |pane, cx| {
+                pane.remove_item(item_id, false, false, window, cx);
+            })
+            .ok();
+        }
     }
 
     fn save_all(&mut self, action: &SaveAll, window: &mut Window, cx: &mut Context<Self>) {
@@ -4125,8 +4160,9 @@ impl Workspace {
             .collect::<Vec<_>>();
 
         let project = self.project.clone();
+        let is_closing = save_intent == SaveIntent::Close;
         cx.spawn_in(window, async move |workspace, cx| {
-            let dirty_items = if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
+            let dirty_items = if is_closing && !dirty_items.is_empty() {
                 let mut serialize_tasks = Vec::new();
                 let mut remaining_dirty_items = Vec::new();
                 if allow_hot_exit_serialization {
@@ -4184,6 +4220,7 @@ impl Workspace {
                 dirty_items
             };
 
+            let mut discarded_items = Vec::new();
             for (pane, item) in dirty_items {
                 let (singleton, project_entry_ids) = cx.update(|_, cx| {
                     (
@@ -4192,10 +4229,25 @@ impl Workspace {
                     )
                 })?;
                 if (singleton || !project_entry_ids.is_empty())
-                    && !Pane::save_item(project.clone(), pane, &*item, save_intent, cx).await?
+                    && !Pane::save_item(project.clone(), pane.clone(), &*item, save_intent, cx)
+                        .await?
                 {
                     return Ok(false);
                 }
+                // Saving or reloading leaves a clean item, so this one was neither.
+                if is_closing
+                    && singleton
+                    && cx.update(|_, cx| {
+                        item.is_dirty(cx) && (item.can_save(cx) || item.can_save_as(cx))
+                    })?
+                {
+                    discarded_items.push((pane.downgrade(), item.item_id()));
+                }
+            }
+            if is_closing {
+                workspace.update(cx, |workspace, _| {
+                    workspace.discarded_items = discarded_items
+                })?;
             }
             Ok(true)
         })
@@ -12766,12 +12818,16 @@ pub(crate) async fn prepare_window_to_close(
     // whichever happened to be last.
     window
         .update(cx, |multi_workspace, window, cx| {
-            if !matches!(prepared, Ok(true)) {
-                for workspace in multi_workspace.workspaces() {
-                    workspace.update(cx, |workspace, _| {
+            let is_prepared = matches!(prepared, Ok(true));
+            for workspace in multi_workspace.workspaces() {
+                workspace.update(cx, |workspace, cx| {
+                    if is_prepared {
+                        workspace.remove_discarded_items(window, cx);
+                    } else {
                         workspace.removing = false;
-                    });
-                }
+                        workspace.discarded_items.clear();
+                    }
+                });
             }
             multi_workspace.activate(originally_active, None, window, cx);
         })
@@ -14948,7 +15004,7 @@ mod tests {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree("/root", json!({ "one": "" })).await;
 
-        let project = Project::test(fs, ["root".as_ref()], cx).await;
+        let project = Project::test(fs, ["/root".as_ref()], cx).await;
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
 
@@ -15161,6 +15217,61 @@ mod tests {
         cx.executor().run_until_parked();
 
         assert!(task.await.unwrap());
+    }
+
+    // See https://github.com/zed-industries/zed/issues/55726.
+    #[gpui::test]
+    async fn test_close_last_window_prompts_when_it_would_not_be_restored(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| register_serializable_item::<TestItem>(cx));
+
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/root", json!({ "one.txt": "" })).await;
+
+        let file = Some("/root/one.txt");
+        let folder = Some("/root");
+        let missing = Some("/root/missing.txt");
+        for (root, restore_on_startup, prompts) in [
+            (file, RestoreOnStartupBehavior::LastSession, false),
+            (file, RestoreOnStartupBehavior::LastWorkspace, true),
+            (file, RestoreOnStartupBehavior::EmptyTab, true),
+            (file, RestoreOnStartupBehavior::Launchpad, true),
+            (None, RestoreOnStartupBehavior::LastSession, false),
+            (None, RestoreOnStartupBehavior::LastWorkspace, true),
+            (folder, RestoreOnStartupBehavior::LastWorkspace, false),
+            (missing, RestoreOnStartupBehavior::LastSession, true),
+        ] {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.restore_on_startup = Some(restore_on_startup);
+                });
+            });
+            let project = Project::test(fs.clone(), root.map(Path::new), cx).await;
+            let (workspace, cx) =
+                cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+            let item = cx.new(|cx| {
+                TestItem::new(cx)
+                    .with_dirty(true)
+                    .with_serialize(|| Some(Task::ready(Ok(()))))
+            });
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+            });
+
+            let task = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.prepare_to_close(CloseIntent::Quit, window, cx)
+            });
+            cx.executor().run_until_parked();
+            assert_eq!(
+                cx.has_pending_prompt(),
+                prompts,
+                "root {root:?}, restore_on_startup {restore_on_startup:?}"
+            );
+            if prompts {
+                cx.simulate_prompt_answer("Don't Save");
+            }
+            assert!(task.await.unwrap());
+        }
     }
 
     // See https://github.com/zed-industries/zed/issues/55726.

@@ -9745,6 +9745,98 @@ mod tests {
         .await;
         let window = open_single_file_window(&app_state, cx).await;
 
+        let note = PathBuf::from(path!("/other/note.txt"));
+        let edited = (
+            vec![note.clone()],
+            vec![("draft".to_owned(), true), ("edited note".to_owned(), true)],
+        );
+        for answer in ["Cancel", "Discard all"] {
+            window
+                .update(cx, |_, window, cx| {
+                    window.dispatch_action(Box::new(workspace::CloseWindow), cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert!(cx.has_pending_prompt());
+            assert!(startup_windows(cx).contains(&edited));
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            assert_eq!(startup_windows(cx).contains(&edited), answer == "Cancel");
+        }
+
+        // What the user discarded must not come back with the file.
+        open_test_workspace_paths(vec![note.clone()], app_state.clone(), cx).await;
+        cx.run_until_parked();
+        assert!(startup_windows(cx).contains(&(vec![note], vec![("note".to_owned(), false)])));
+    }
+
+    #[gpui::test]
+    async fn test_declining_to_save_a_draft_does_not_bring_it_back(cx: &mut TestAppContext) {
+        let app_state = init_startup_test(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/"),
+                json!({ "other": { "note.txt": "note" }, "project": { "file.txt": "" } }),
+            )
+            .await;
+        open_test_workspace_paths(
+            vec![PathBuf::from(path!("/project"))],
+            app_state.clone(),
+            cx,
+        )
+        .await;
+        let note = PathBuf::from(path!("/other/note.txt"));
+        let window = open_test_workspace_paths(vec![note.clone()], app_state.clone(), cx)
+            .await
+            .window;
+        add_unsaved_buffer(window, "draft", cx).await;
+
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(workspace::CloseWindow), cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+
+        open_test_workspace_paths(vec![note.clone()], app_state.clone(), cx).await;
+        cx.run_until_parked();
+        assert!(startup_windows(cx).contains(&(vec![note], vec![("note".to_owned(), false)])));
+    }
+
+    #[gpui::test]
+    async fn test_closing_the_last_window_with_an_unsaved_new_file_prompts(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_startup_test(cx).await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/"), json!({ "other": {} }))
+            .await;
+        let window = open_test_workspace_paths(
+            vec![PathBuf::from(path!("/other/new.txt"))],
+            app_state.clone(),
+            cx,
+        )
+        .await
+        .window;
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let editor = multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .active_item_as::<Editor>(cx)
+                    .unwrap();
+                editor.update(cx, |editor, cx| editor.set_text("new text", window, cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+
         window
             .update(cx, |_, window, cx| {
                 window.dispatch_action(Box::new(workspace::CloseWindow), cx)
@@ -9752,9 +9844,17 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Cancel");
+        cx.simulate_prompt_answer("Save");
         cx.run_until_parked();
-        assert_eq!(cx.windows().len(), 2);
+        assert!(cx.windows().is_empty());
+        assert_eq!(
+            app_state
+                .fs
+                .load(Path::new(path!("/other/new.txt")))
+                .await
+                .unwrap(),
+            "new text\n"
+        );
     }
 
     /// A second launch of the app follows `default_open_behavior`, like a launch without a running
